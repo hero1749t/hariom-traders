@@ -18,6 +18,7 @@ export default function App() {
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
   const [tempApiKey, setTempApiKey] = useState(geminiApiKey);
   const [isTestingKey, setIsTestingKey] = useState(false);
+  const [scanStatusText, setScanStatusText] = useState('');
   const [posPriceMode, setPosPriceMode] = useState('RETAIL'); // 'RETAIL' or 'WHOLESALE'
 
   // Core Data States
@@ -38,6 +39,7 @@ export default function App() {
 
   // POS State
   const [cart, setCart] = useState([]);
+  const [cartDiscount, setCartDiscount] = useState(0);
   const [posSearch, setPosSearch] = useState('');
   const [posCategory, setPosCategory] = useState('ALL');
   const [showCustomItemModal, setShowCustomItemModal] = useState(false);
@@ -1407,6 +1409,7 @@ export default function App() {
           supplier_name: 'Jindal Agencies',
           supplier_gstin: '05ABAPA2921P1ZY',
           invoice_date: '2026-10-18',
+          is_gst_bill: 1,
           taxable_value: 4852.47,
           cgst_amount: 228.74,
           sgst_amount: 228.74,
@@ -1425,6 +1428,7 @@ export default function App() {
           supplier_name: 'THE VIJAYA AGENCIES',
           supplier_gstin: '05AFXPJ8419E1Z4',
           invoice_date: '2026-11-03',
+          is_gst_bill: 1,
           taxable_value: 11716.90,
           cgst_amount: 292.92,
           sgst_amount: 292.92,
@@ -1443,6 +1447,7 @@ export default function App() {
           supplier_name: 'KRISHNA AGENCIES 26-27',
           supplier_gstin: '05AEJPC9715K1ZD',
           invoice_date: '2026-10-20',
+          is_gst_bill: 1,
           taxable_value: 15628.23,
           cgst_amount: 390.70,
           sgst_amount: 390.70,
@@ -1525,69 +1530,149 @@ export default function App() {
 
   
   const compressImageForOCR = async (file) => {
-    return new Promise((resolve) => {
-      if (file.type === 'application/pdf') {
+    return new Promise((resolve, reject) => {
+      const safetyTimer = setTimeout(() => {
+        reject(new Error('Image processing timed out. Kripya chhoti ya clear photo select karein.'));
+      }, 8000);
+
+      const done = (val) => {
+        clearTimeout(safetyTimer);
+        resolve(val);
+      };
+
+      const fail = (err) => {
+        clearTimeout(safetyTimer);
+        reject(err);
+      };
+
+      const readRawFile = () => {
         const reader = new FileReader();
         reader.onload = () => {
-          const res = reader.result;
-          resolve({
-            mimeType: 'application/pdf',
+          const res = reader.result || '';
+          done({
+            mimeType: file.type || 'image/jpeg',
             base64Data: res.includes(',') ? res.split(',')[1] : res
           });
         };
-        reader.onerror = () => resolve(null);
+        reader.onerror = () => fail(new Error('File read karne mein error aaya.'));
         reader.readAsDataURL(file);
+      };
+
+      if (file.type === 'application/pdf' || !file.type.startsWith('image/')) {
+        readRawFile();
         return;
       }
 
       const img = new Image();
       const url = URL.createObjectURL(file);
       img.onload = () => {
-        URL.revokeObjectURL(url);
-        const maxDim = 1600;
-        let width = img.width;
-        let height = img.height;
+        try {
+          URL.revokeObjectURL(url);
+          const maxDim = 1400;
+          let width = img.width;
+          let height = img.height;
 
-        if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
+          if (width > maxDim || height > maxDim) {
+            if (width > height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
           }
+
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+          done({
+            mimeType: 'image/jpeg',
+            base64Data: dataUrl.split(',')[1]
+          });
+        } catch (err) {
+          readRawFile();
         }
-
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
-
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
-        resolve({
-          mimeType: 'image/jpeg',
-          base64Data: dataUrl.split(',')[1]
-        });
       };
       img.onerror = () => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const res = reader.result;
-          resolve({
-            mimeType: file.type || 'image/jpeg',
-            base64Data: res.includes(',') ? res.split(',')[1] : res
-          });
-        };
-        reader.readAsDataURL(file);
+        URL.revokeObjectURL(url);
+        readRawFile();
       };
       img.src = url;
     });
   };
 
-    const callGeminiInvoiceOCR = async (file, apiKey) => {
+  const fetchWithTimeout = async (url, options = {}, timeoutMs = 18000) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } catch (err) {
+      if (err.name === 'AbortError') {
+        throw new Error('Server response timeout (18s). Network ya API slow hai.');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const pickBestGeminiModels = async (apiKey) => {
+    const preferredOrder = [
+      'gemini-2.5-flash',
+      'gemini-2.0-flash',
+      'gemini-2.0-flash-lite',
+      'gemini-1.5-flash',
+      'gemini-1.5-flash-latest',
+      'gemini-2.5-pro',
+      'gemini-1.5-pro'
+    ];
+    try {
+      const listRes = await fetchWithTimeout(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
+        {},
+        8000
+      );
+      const listData = await listRes.json();
+      if (!listRes.ok || listData.error) {
+        throw new Error(listData.error?.message || `HTTP ${listRes.status}`);
+      }
+      if (Array.isArray(listData.models)) {
+        const available = new Set(
+          listData.models
+            .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+            .map(m => m.name.replace('models/', ''))
+            .filter(name =>
+              name.startsWith('gemini-') &&
+              !name.includes('tts') &&
+              !name.includes('image-generation') &&
+              !name.includes('embedding') &&
+              !name.includes('robotics') &&
+              !name.includes('audio')
+            )
+        );
+        const matched = preferredOrder.filter(m => available.has(m));
+        if (matched.length > 0) return matched.slice(0, 3);
+        const anyFlash = [...available].filter(m => m.includes('flash'));
+        if (anyFlash.length > 0) return anyFlash.slice(0, 3);
+        if (available.size > 0) return [...available].slice(0, 3);
+      }
+    } catch (err) {
+      if (err.message && (err.message.includes('API key') || err.message.includes('API_KEY_INVALID'))) {
+        throw err;
+      }
+      console.warn('ListModels fallback:', err.message);
+    }
+    return ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+  };
+
+  const callGeminiInvoiceOCR = async (file, apiKey) => {
+    setScanStatusText('Photo compress ho rahi hai...');
     const compressed = await compressImageForOCR(file);
     if (!compressed || !compressed.base64Data) {
       throw new Error('Image file read karne mein samasya aayi.');
@@ -1605,10 +1690,14 @@ Return ONLY a valid JSON object (no markdown, no backticks, no comments) with th
   "items": [
     {
       "product_name": "Product Name with weight/packing",
+      "hsn_code": "HSN code if printed else blank",
+      "batch_number": "Batch / Lot number if printed else blank",
+      "expiry_date": "YYYY-MM-DD if printed else blank",
       "category": "Wholesale Beedi & Tobacco / Cigarettes & Smoking / Wholesale Grocery (Parchun) / Wholesale Ration & Grains / General",
       "quantity": 1,
       "unit": "PCS / PKT / BOX / BAG",
       "rate": 100.0,
+      "mrp": 120.0,
       "taxable_value": 100.0,
       "gst_rate": 5,
       "cgst": 2.5,
@@ -1626,57 +1715,46 @@ Return ONLY a valid JSON object (no markdown, no backticks, no comments) with th
   "grand_total": 105.0
 }`;
 
-    // Step 1: Discover available models for this specific API key
-    let candidateModels = ['gemini-1.5-flash', 'gemini-1.5-flash-latest', 'gemini-2.0-flash', 'gemini-2.5-flash'];
-    try {
-      const listRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
-      const listData = await listRes.json();
-      if (listData.models && Array.isArray(listData.models)) {
-        const genModels = listData.models
-          .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
-          .map(m => m.name.replace('models/', ''));
-        // Prioritize flash models
-        const flashModels = genModels.filter(m => m.includes('flash'));
-        if (flashModels.length > 0) {
-          candidateModels = [...flashModels, ...genModels];
-        } else if (genModels.length > 0) {
-          candidateModels = genModels;
-        }
-      }
-    } catch (e) {
-      console.warn('ListModels failed, falling back to default model list:', e);
-    }
-
+    setScanStatusText('Available Gemini model check ho raha hai...');
+    const candidateModels = await pickBestGeminiModels(apiKey);
     let lastError = null;
 
     for (const model of candidateModels) {
       try {
-        const apiRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{
-              parts: [
-                { text: promptText },
-                {
-                  inlineData: {
-                    mimeType: compressed.mimeType,
-                    data: compressed.base64Data
+        setScanStatusText(`${model} se bill read ho raha hai...`);
+        const apiRes = await fetchWithTimeout(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{
+                parts: [
+                  { text: promptText },
+                  {
+                    inlineData: {
+                      mimeType: compressed.mimeType,
+                      data: compressed.base64Data
+                    }
                   }
-                }
-              ]
-            }],
-            generationConfig: {
-              temperature: 0.1
-            }
-          })
-        });
+                ]
+              }],
+              generationConfig: {
+                temperature: 0.1
+              }
+            })
+          },
+          22000
+        );
 
         const resObj = await apiRes.json();
         if (!apiRes.ok || resObj.error) {
           const errMsg = resObj.error?.message || `HTTP ${apiRes.status}`;
           lastError = new Error(errMsg);
           console.warn(`Model ${model} returned error:`, errMsg);
+          if (errMsg.toLowerCase().includes('api key not valid') || apiRes.status === 403) {
+            break;
+          }
           continue;
         }
 
@@ -1690,6 +1768,7 @@ Return ONLY a valid JSON object (no markdown, no backticks, no comments) with th
             return parsed;
           }
         }
+        lastError = new Error('AI ne valid JSON bill data return nahi kiya.');
       } catch (err) {
         lastError = err;
         console.warn(`Error calling ${model}:`, err);
@@ -1707,18 +1786,24 @@ Return ONLY a valid JSON object (no markdown, no backticks, no comments) with th
     }
     setIsTestingKey(true);
     try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${keyToTest}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: 'Hello, respond with OK.' }] }]
-        })
-      });
+      const models = await pickBestGeminiModels(keyToTest);
+      const model = models[0] || 'gemini-2.5-flash';
+      const res = await fetchWithTimeout(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${keyToTest}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: 'Reply with OK' }] }]
+          })
+        },
+        10000
+      );
       const data = await res.json();
       if (!res.ok || data.error) {
         throw new Error(data.error?.message || `HTTP ${res.status}`);
       }
-      alert('🎉 Gemini 1.5 Flash API Key is 100% VALID and connected! Ab aap koi bhi bill scan kar sakte hain.');
+      alert(`🎉 API Key 100% VALID hai! Active Model: ${model}. Ab aap koi bhi bill scan kar sakte hain.`);
     } catch (err) {
       alert(`❌ API Key Test Failed:\n${err.message}\n\nGoogle AI Studio (aistudio.google.com) se apni valid key copy karke yahan paste karein.`);
     } finally {
@@ -1768,16 +1853,19 @@ const handleOpenManualBill = () => {
 
   const handleScanUpload = async (e) => {
     const file = e.target.files[0];
+    e.target.value = '';
     if (!file) return;
 
     setScanPreviewUrl(URL.createObjectURL(file));
     setIsScanning(true);
+    setScanStatusText('Shuru ho raha hai...');
     setScanResult(null);
 
     const apiKey = (geminiApiKey || localStorage.getItem('hariom_gemini_api_key') || '').trim();
 
     if (!apiKey) {
       setIsScanning(false);
+      setScanStatusText('');
       alert('⚠️ Gemini API Key set nahi hai!\n\nHeader mein "AI Key" button par click karein aur apni Google Gemini API key enter karein.');
       setShowApiKeyModal(true);
       setScanResult(parseBillFallback(file.name));
@@ -1788,7 +1876,7 @@ const handleOpenManualBill = () => {
       const parsed = await callGeminiInvoiceOCR(file, apiKey);
       if (parsed && parsed.items && parsed.items.length > 0) {
         setScanResult(parsed);
-        alert(`✅ Gemini 1.5 Flash ne ${parsed.items.length} items successfully extract kar liye hain! Details neeche form mein check aur confirm karein.`);
+        alert(`✅ Gemini Vision ne ${parsed.items.length} items successfully extract kar liye hain! Details neeche form mein check aur confirm karein.`);
       } else {
         throw new Error('Gemini Vision se 0 items extract huye.');
       }
@@ -1798,6 +1886,7 @@ const handleOpenManualBill = () => {
       setScanResult(parseBillFallback(file.name));
     } finally {
       setIsScanning(false);
+      setScanStatusText('');
     }
   };
 
@@ -2106,6 +2195,8 @@ const handleOpenManualBill = () => {
 
   const calculateCartTotals = () => {
     const subtotal = cart.reduce((sum, item) => sum + (item.quantity * item.selling_price), 0);
+    const discount = Math.min(subtotal, Math.max(0, Number(cartDiscount) || 0));
+    const grandTotal = Math.max(0, subtotal - discount);
     const tax = cart.reduce((sum, item) => {
       const lineTotal = item.quantity * item.selling_price;
       const taxable = lineTotal / (1 + (item.gst_rate / 100));
@@ -2113,11 +2204,12 @@ const handleOpenManualBill = () => {
     }, 0);
     return {
       subtotal,
+      discount,
       taxable: subtotal - tax,
       tax,
       cgst: tax / 2,
       sgst: tax / 2,
-      grandTotal: subtotal
+      grandTotal
     };
   };
 
@@ -2699,12 +2791,20 @@ const handleOpenManualBill = () => {
                           return (
                             <>
                               <div className="flex justify-between text-slate-500">
-                                <span>Taxable Subtotal:</span>
-                                <span>₹{totals.taxable.toFixed(2)}</span>
+                                <span>Subtotal:</span>
+                                <span>₹{totals.subtotal.toFixed(2)}</span>
                               </div>
-                              <div className="flex justify-between text-slate-500">
-                                <span>GST (CGST + SGST):</span>
-                                <span>₹{totals.tax.toFixed(2)}</span>
+                              <div className="flex justify-between items-center text-slate-600">
+                                <span>Discount (₹):</span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="1"
+                                  value={cartDiscount}
+                                  onChange={(e) => setCartDiscount(Math.max(0, Number(e.target.value) || 0))}
+                                  className="w-20 p-1 text-right bg-slate-50 border border-slate-300 rounded text-xs font-bold font-mono text-rose-700"
+                                  placeholder="0"
+                                />
                               </div>
                               <div className="flex justify-between font-black text-base text-slate-800 pt-1 border-t border-slate-100">
                                 <span>Grand Total:</span>
@@ -2824,7 +2924,7 @@ const handleOpenManualBill = () => {
                     <div className="flex items-center space-x-2">
                       {geminiApiKey ? (
                         <span className="bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full flex items-center">
-                          <Check className="w-3 h-3 mr-1" /> Gemini Vision 1.5 Flash Active (Auto-OCR)
+                          <Check className="w-3 h-3 mr-1" /> Gemini Vision AI Active (Auto-OCR)
                         </span>
                       ) : (
                         <span className="bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded-full flex items-center">
@@ -2843,9 +2943,19 @@ const handleOpenManualBill = () => {
                   <div className="bg-amber-50 border border-amber-200 p-8 rounded-xl text-center space-y-3">
                     <RefreshCw className="w-8 h-8 text-amber-600 animate-spin mx-auto" />
                     <h4 className="font-bold text-amber-900 text-sm">AI Invoice OCR & Extraction in Progress...</h4>
+                    {scanStatusText && (
+                      <p className="text-xs font-bold text-amber-800">{scanStatusText}</p>
+                    )}
                     <p className="text-xs text-amber-700 max-w-md mx-auto">
-                      Extracting supplier GSTIN, invoice date, line items, HSN codes, CGST/SGST taxes, and matching with shop inventory catalog.
+                      Extracting supplier GSTIN, invoice date, line items, batch numbers, HSN codes, CGST/SGST taxes, and matching with shop inventory catalog.
                     </p>
+                    <button
+                      type="button"
+                      onClick={() => { setIsScanning(false); setScanStatusText(''); setScanResult(parseBillFallback('manual')); }}
+                      className="mt-2 px-3 py-1.5 bg-white border border-amber-300 text-amber-900 rounded-lg text-xs font-bold hover:bg-amber-100 cursor-pointer shadow-xs"
+                    >
+                      Cancel & Open Manual Entry
+                    </button>
                   </div>
                 )}
 
