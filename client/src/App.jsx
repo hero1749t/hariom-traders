@@ -2624,7 +2624,7 @@ const handleOpenManualBill = () => {
                         ))}
                       </div>
 
-                      <div className="flex space-x-2">
+                      <div className="flex flex-col sm:flex-row gap-2">
                         <div className="relative flex-1">
                           <Search className="w-5 h-5 text-slate-400 absolute left-3 top-3" />
                           <input 
@@ -2633,17 +2633,16 @@ const handleOpenManualBill = () => {
                             value={posSearch}
                             onChange={(e) => setPosSearch(e.target.value)}
                             className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-emerald-600 font-medium"
-                            autoFocus
                           />
                         </div>
                         <button
                           type="button"
                           onClick={() => setShowCustomItemModal(true)}
-                          className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs px-3.5 py-2.5 rounded-lg shadow transition flex items-center space-x-1 shrink-0 cursor-pointer"
+                          className="bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-slate-950 font-black text-xs px-4 py-3 sm:py-2.5 min-h-[44px] rounded-lg shadow transition flex items-center justify-center space-x-1.5 shrink-0 cursor-pointer touch-manipulation"
                           title="Add any loose or uncataloged item manually"
                         >
                           <Plus className="w-4 h-4" />
-                          <span>+ Custom Item</span>
+                          <span>Add Custom Item</span>
                         </button>
                       </div>
                     </div>
@@ -2696,18 +2695,29 @@ const handleOpenManualBill = () => {
                 {/* Right Side: Active Cart & Billing Terminal */}
                 <div className="lg:col-span-5">
                   <div id="active-sales-cart-card" className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 flex flex-col h-full">
-                    <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                    <div className="flex items-center justify-between pb-3 border-b border-slate-100 gap-2">
                       <div className="flex items-center space-x-2">
                         <ShoppingCart className="w-5 h-5 text-emerald-700" />
                         <h3 className="font-bold text-slate-800">Current Sales Bill</h3>
                       </div>
-                      <button 
-                        onClick={() => setCart([])} 
-                        className="text-xs text-red-600 hover:text-red-700 font-semibold"
-                        disabled={cart.length === 0}
-                      >
-                        Clear Cart
-                      </button>
+                      <div className="flex items-center space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowCustomItemModal(true)}
+                          className="px-2.5 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded-lg text-xs font-bold flex items-center space-x-1 cursor-pointer touch-manipulation"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Custom Item</span>
+                        </button>
+                        <button 
+                          type="button"
+                          onClick={() => setCart([])} 
+                          className="text-xs text-red-600 hover:text-red-700 font-semibold px-2 py-1.5 cursor-pointer"
+                          disabled={cart.length === 0}
+                        >
+                          Clear Cart
+                        </button>
+                      </div>
                     </div>
 
                     {/* Customer Info */}
@@ -4522,14 +4532,14 @@ const handleOpenManualBill = () => {
               <div className="flex space-x-2 pt-2">
                 <button
                   type="submit"
-                  className="flex-1 bg-emerald-700 hover:bg-emerald-800 text-white font-bold py-2.5 rounded-xl shadow transition"
+                  className="flex-1 bg-emerald-700 hover:bg-emerald-800 active:bg-emerald-900 text-white font-bold py-3 rounded-xl text-sm shadow transition cursor-pointer touch-manipulation"
                 >
                   Add to Current Bill
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowCustomItemModal(false)}
-                  className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold px-4 py-2.5 rounded-xl"
+                  className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold px-4 py-3 rounded-xl text-sm cursor-pointer touch-manipulation"
                 >
                   Cancel
                 </button>
