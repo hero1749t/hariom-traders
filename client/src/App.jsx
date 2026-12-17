@@ -3,9 +3,9 @@ import axios from 'axios';
 import { 
   Store, ShoppingCart, Package, AlertTriangle, ArrowRightLeft, 
   FileText, CheckSquare, Users, Search, Plus, Trash2, Printer, 
-  RefreshCw, CheckCircle2, Phone, MapPin, ShieldCheck, ChevronRight,
-  TrendingUp, IndianRupee, Layers, Clock, AlertCircle, Barcode, Calendar,
-  Camera, UploadCloud, FileCheck, Check, Sparkles, Eye, Edit, X, Key, Settings
+  RefreshCw, CheckCircle2, Phone, MapPin, ChevronRight,
+  TrendingUp, IndianRupee, AlertCircle,
+  Camera, FileCheck, Check, Sparkles, Eye, Edit, X, Key
 } from 'lucide-react';
 
 export default function App() {
@@ -45,7 +45,28 @@ export default function App() {
   const [showCustomItemModal, setShowCustomItemModal] = useState(false);
   const [customItem, setCustomItem] = useState({ name: '', price: '', quantity: 1, unit: 'PCS' });
   const [inventoryFilter, setInventoryFilter] = useState('ALL'); // ALL, PRICED, UNPRICED
-  const [showMobileCart, setShowMobileCart] = useState(false);
+  const [inventorySearch, setInventorySearch] = useState('');
+  const [showAddProductModal, setShowAddProductModal] = useState(false);
+  const [newProductForm, setNewProductForm] = useState({
+    name: '',
+    category: 'Wholesale Grocery (Parchun)',
+    base_unit: 'PKT',
+    wholesale_price: '',
+    selling_price: '',
+    mrp: '',
+    main_shop_stock: '10',
+    godown_stock: '0',
+    gst_rate: '5'
+  });
+  const [salesHistory, setSalesHistory] = useState(() => {
+    try {
+      const saved = localStorage.getItem('hariom_v2_sales');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [isOfflineMode, setIsOfflineMode] = useState(false);
   const [completedSaleBill, setCompletedSaleBill] = useState(null);
   const [paymentMode, setPaymentMode] = useState('CASH');
   const [customerName, setCustomerName] = useState('');
@@ -72,23 +93,69 @@ export default function App() {
 
   // Search & Filter States
   const [inventoryLocationFilter, setInventoryLocationFilter] = useState('ALL');
-  const [productSearch, setProductSearch] = useState('');
+
+  const computeDashboardStats = (prodList, salesList, taskList, purchList) => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const todaySales = (salesList || []).filter(s => (s.date_iso || '').startsWith(todayStr));
+    const totalSalesAmt = todaySales.reduce((sum, s) => sum + (Number(s.grand_total) || 0), 0);
+    const cashTotal = todaySales.filter(s => s.payment_mode === 'CASH').reduce((sum, s) => sum + (Number(s.grand_total) || 0), 0);
+    const upiTotal = todaySales.filter(s => s.payment_mode === 'UPI').reduce((sum, s) => sum + (Number(s.grand_total) || 0), 0);
+
+    const totalProducts = prodList.length;
+    const totalQuantity = prodList.reduce((sum, p) => sum + Math.max(0, Number(p.total_stock) || 0), 0);
+    const mainShopUnits = prodList.reduce((sum, p) => sum + Math.max(0, Number(p.main_shop_stock) || 0), 0);
+    const godownUnits = prodList.reduce((sum, p) => sum + Math.max(0, Number(p.godown_stock) || 0), 0);
+
+    const sellingValuation = prodList.reduce((sum, p) => sum + (Math.max(0, Number(p.total_stock) || 0) * (Number(p.wholesale_price || p.selling_price) || 0)), 0);
+    const mrpValuation = prodList.reduce((sum, p) => sum + (Math.max(0, Number(p.total_stock) || 0) * (Number(p.mrp || p.selling_price) || 0)), 0);
+    const purchaseValuation = (purchList || []).reduce((sum, p) => sum + (Number(p.grand_total) || 0), 0) || sellingValuation * 0.85;
+
+    const mainShopValue = prodList.reduce((sum, p) => sum + (Math.max(0, Number(p.main_shop_stock) || 0) * (Number(p.wholesale_price || p.selling_price) || 0)), 0);
+    const godownValue = prodList.reduce((sum, p) => sum + (Math.max(0, Number(p.godown_stock) || 0) * (Number(p.wholesale_price || p.selling_price) || 0)), 0);
+
+    return {
+      totalProducts,
+      totalQuantity,
+      purchaseValuation,
+      sellingValuation,
+      mrpValuation,
+      locationBreakdown: [
+        { id: 'loc-main', name: 'Main Shop', type: 'MAIN_SHOP', unique_products: prodList.filter(p => (p.main_shop_stock || 0) > 0).length, total_units: mainShopUnits, inventory_value: mainShopValue },
+        { id: 'loc-godown', name: 'Back Godown', type: 'BACK_GODOWN', unique_products: prodList.filter(p => (p.godown_stock || 0) > 0).length, total_units: godownUnits, inventory_value: godownValue },
+        { id: 'loc-second', name: 'Second Shop', type: 'SECOND_SHOP', unique_products: 0, total_units: 0, inventory_value: 0.00 }
+      ],
+      alerts: {
+        expiredCount: 0,
+        nearExpiryCount: 0,
+        lowStockCount: 0,
+        lowStockItems: [],
+        pendingTasks: (taskList || []).filter(t => t.status !== 'COMPLETED').length
+      },
+      today: {
+        bills_count: todaySales.length,
+        total_sales: totalSalesAmt,
+        cash_total: cashTotal,
+        upi_total: upiTotal
+      }
+    };
+  };
 
   const fetchAllData = async () => {
     try {
       setLoading(true);
       const [dashRes, prodRes, locRes, expRes, reorderRes, taskRes, gstRes, supRes, purchRes] = await Promise.all([
-        axios.get('/api/dashboard/stats'),
-        axios.get('/api/products'),
-        axios.get('/api/locations'),
-        axios.get('/api/expiry/alerts'),
-        axios.get('/api/reorder/recommendations'),
-        axios.get('/api/tasks'),
-        axios.get('/api/gst/reports'),
-        axios.get('/api/suppliers'),
-        axios.get('/api/purchases')
+        axios.get('/api/dashboard/stats', { timeout: 2000 }),
+        axios.get('/api/products', { timeout: 2000 }),
+        axios.get('/api/locations', { timeout: 2000 }),
+        axios.get('/api/expiry/alerts', { timeout: 2000 }),
+        axios.get('/api/reorder/recommendations', { timeout: 2000 }),
+        axios.get('/api/tasks', { timeout: 2000 }),
+        axios.get('/api/gst/reports', { timeout: 2000 }),
+        axios.get('/api/suppliers', { timeout: 2000 }),
+        axios.get('/api/purchases', { timeout: 2000 })
       ]);
 
+      setIsOfflineMode(false);
       setDashboard(dashRes.data.data);
       setProducts(prodRes.data.data);
       setLocations(locRes.data.data);
@@ -98,30 +165,21 @@ export default function App() {
       setGstData(gstRes.data.data);
       setSuppliers(supRes.data.data);
       setPurchasesHistory(purchRes.data.data || []);
-    } catch (err) {
-      console.warn('API connection failed, activating offline/cloud standalone mode with initial shop data:', err);
-      // Clean Real Data from User's Actual Invoices (Jindal Agencies, The Vijaya Agencies, Krishna Agencies)
-      setDashboard({
-        totalProducts: 9,
-        totalQuantity: 88,
-        purchaseValuation: 22253.23,
-        sellingValuation: 25591.28,
-        mrpValuation: 27816.50,
-        locationBreakdown: [
-          { id: 'loc-godown', name: 'Back Godown', type: 'BACK_GODOWN', unique_products: 2, total_units: 9, inventory_value: 9802.18 },
-          { id: 'loc-main', name: 'Main Shop', type: 'MAIN_SHOP', unique_products: 7, total_units: 79, inventory_value: 12451.05 },
-          { id: 'loc-second', name: 'Second Shop', type: 'SECOND_SHOP', unique_products: 0, total_units: 0, inventory_value: 0.00 }
-        ],
-        alerts: {
-          expiredCount: 0,
-          nearExpiryCount: 0,
-          lowStockCount: 0,
-          lowStockItems: [],
-          pendingTasks: 0
-        },
-        today: { bills_count: 0, total_sales: 0.00, cash_total: 0, upi_total: 0.00 }
-      });
-      setProducts([
+    } catch {
+      console.warn('API connection failed, activating offline/cloud standalone mode with localStorage persistence');
+      setIsOfflineMode(true);
+      const savedProds = (() => { try { const s = localStorage.getItem('hariom_v2_products'); return s ? JSON.parse(s) : null; } catch { return null; } })();
+      const savedPurch = (() => { try { const s = localStorage.getItem('hariom_v2_purchases'); return s ? JSON.parse(s) : null; } catch { return null; } })();
+      const savedTasks = (() => { try { const s = localStorage.getItem('hariom_v2_tasks'); return s ? JSON.parse(s) : null; } catch { return null; } })();
+      const savedSales = (() => { try { const s = localStorage.getItem('hariom_v2_sales'); return s ? JSON.parse(s) : []; } catch { return []; } })();
+
+      const defaultTasks = [
+        { id: 'task-1', title: 'Morning Counter Cash & UPI Opening Tally', description: 'Verify opening cash drawer balance and QR standee readiness before first customer.', assigned_to: 'Billing Staff', priority: 'URGENT', due_date: new Date().toISOString().split('T')[0], status: 'PENDING' },
+        { id: 'task-2', title: 'Front Shelf Restock (Beedi, Cigarette & Oil)', description: 'Check fast-moving wholesale & retail items and update flexible stock counts.', assigned_to: 'Stock Staff', priority: 'NORMAL', due_date: new Date().toISOString().split('T')[0], status: 'PENDING' },
+        { id: 'task-3', title: 'Evening Daily Hisab & Bill Reconciliation', description: 'Match total Cash + UPI counter sales against Today\'s Sales Register.', assigned_to: 'Owner', priority: 'URGENT', due_date: new Date().toISOString().split('T')[0], status: 'PENDING' }
+      ];
+
+      const initialProducts = savedProds || [
   {
     "id": "prod_1794741654300_0",
     "name": "Fortune Kachi Ghani Mustard Oil (1L)",
@@ -1382,7 +1440,8 @@ export default function App() {
     "main_shop_stock": 30,
     "godown_stock": 20
   }
-]);
+];
+      setProducts(initialProducts);
       setLocations([
         { id: 'loc-main', name: 'Main Shop', type: 'MAIN_SHOP', racks: Array.from({ length: 6 }, (_, i) => ({ id: `r-${i+1}`, rack_code: `Rack 0${i+1}`, description: `Aisle ${i+1}`, sections: [{ id: `s-${i+1}-1`, section_code: 'Section A', description: 'Shelf 1' }] })) },
         { id: 'loc-second', name: 'Second Shop', type: 'SECOND_SHOP', racks: [{ id: 'rs-1', rack_code: 'Sec-Rack 1', description: 'Display Counter', sections: [{ id: 'ss-1', section_code: 'Top Shelf', description: 'Level 1' }] }] },
@@ -1390,7 +1449,8 @@ export default function App() {
       ]);
       setExpiryAlerts([]);
       setReorders([]);
-      setTasks([]);
+      const activeTasks = savedTasks || defaultTasks;
+      setTasks(activeTasks);
       setGstData({
         gstSales: { total_bills: 0, total_taxable: 0, total_cgst: 0, total_sgst: 0, total_igst: 0, total_sales: 0 },
         otherSales: { total_bills: 0, total_sales: 0 },
@@ -1402,7 +1462,7 @@ export default function App() {
         { id: 'sup-vijaya', name: 'Rishabh Agency Contact', business_name: 'THE VIJAYA AGENCIES', gstin: '05AFXPJ8419E1Z4', phone: '+91 97600 26617', address: '145/1 Laxman Jhula Road, Rishikesh', return_policy: 'Cadbury & personal care replacement on quarterly visit', credit_terms_days: 30 },
         { id: 'sup-krishna', name: 'Rishabh / Krishna Rep', business_name: 'KRISHNA AGENCIES 26-27', gstin: '05AEJPC9715K1ZD', phone: '+91 70171 68755', address: 'Plot No-2, Sector-1, Industrial Area, Muni Ki Reti, Rishikesh', return_policy: 'Standard confectionery & FMCG credit note policy', credit_terms_days: 21 }
       ]);
-      setPurchasesHistory([
+      const initialPurchases = savedPurch || [
         {
           id: 'purch-jindal-2186',
           invoice_number: '2186',
@@ -1484,13 +1544,15 @@ export default function App() {
             { product_name: 'Meetha Pan 360', quantity: 3, unit: 'UNIT', rate: 310.66, taxable_value: 932.00, gst_rate: 0, total_amount: 932.00 }
           ]
         }
-      ]);
+      ];
+      setPurchasesHistory(initialPurchases);
+      setDashboard(computeDashboardStats(initialProducts, savedSales, activeTasks, initialPurchases));
     } finally {
       setLoading(false);
     }
   };
 
-  const parseBillFallback = (filename) => {
+  const parseBillFallback = () => {
     // 100% Clean Blank Bill Template (NO mock or fake vendor data)
     return {
       supplier_name: '',
@@ -1595,7 +1657,7 @@ export default function App() {
             mimeType: 'image/jpeg',
             base64Data: dataUrl.split(',')[1]
           });
-        } catch (err) {
+        } catch {
           readRawFile();
         }
       };
@@ -2142,6 +2204,78 @@ const handleOpenManualBill = () => {
     fetchAllData();
   }, []);
 
+  useEffect(() => {
+    if (!isOfflineMode || loading) return;
+    try {
+      localStorage.setItem('hariom_v2_products', JSON.stringify(products));
+      localStorage.setItem('hariom_v2_purchases', JSON.stringify(purchasesHistory));
+      localStorage.setItem('hariom_v2_sales', JSON.stringify(salesHistory));
+      localStorage.setItem('hariom_v2_tasks', JSON.stringify(tasks));
+      setDashboard(computeDashboardStats(products, salesHistory, tasks, purchasesHistory));
+    } catch (e) {
+      console.warn('localStorage sync skipped:', e);
+    }
+  }, [isOfflineMode, loading, products, purchasesHistory, salesHistory, tasks]);
+
+  const adjustProductStock = (productId, field, value, isAbsolute = false) => {
+    setProducts(prev => prev.map(p => {
+      if (p.id !== productId) return p;
+      const currentVal = Number(p[field]) || 0;
+      const nextVal = Math.max(0, isAbsolute ? (Number(value) || 0) : currentVal + value);
+      const nextShop = field === 'main_shop_stock' ? nextVal : (Number(p.main_shop_stock) || 0);
+      const nextGodown = field === 'godown_stock' ? nextVal : (Number(p.godown_stock) || 0);
+      return {
+        ...p,
+        [field]: nextVal,
+        total_stock: nextShop + nextGodown
+      };
+    }));
+  };
+
+  const handleAddNewProduct = (e) => {
+    e.preventDefault();
+    if (!newProductForm.name.trim()) {
+      alert('Kripya item ka naam dalein!');
+      return;
+    }
+    const shopQty = Math.max(0, Number(newProductForm.main_shop_stock) || 0);
+    const godownQty = Math.max(0, Number(newProductForm.godown_stock) || 0);
+    const wPrice = Number(newProductForm.wholesale_price) || 0;
+    const rPrice = Number(newProductForm.selling_price) || wPrice;
+    const mrpVal = Number(newProductForm.mrp) || rPrice;
+
+    const newProd = {
+      id: `prod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: newProductForm.name.trim(),
+      brand: 'Hari Om Store',
+      category: newProductForm.category,
+      subcategory: 'Custom',
+      barcode: `${Date.now()}`.slice(-13),
+      base_unit: newProductForm.base_unit || 'PKT',
+      wholesale_price: wPrice,
+      selling_price: rPrice,
+      mrp: mrpVal,
+      gst_rate: Number(newProductForm.gst_rate) || 0,
+      main_shop_stock: shopQty,
+      godown_stock: godownQty,
+      total_stock: shopQty + godownQty
+    };
+
+    setProducts(prev => [newProd, ...prev]);
+    setNewProductForm({
+      name: '',
+      category: 'Wholesale Grocery (Parchun)',
+      base_unit: 'PKT',
+      wholesale_price: '',
+      selling_price: '',
+      mrp: '',
+      main_shop_stock: '10',
+      godown_stock: '0',
+      gst_rate: '5'
+    });
+    setShowAddProductModal(false);
+  };
+
   // POS Add to Cart
   const addToCart = (product) => {
     let unitPrice = posPriceMode === 'WHOLESALE' 
@@ -2179,10 +2313,6 @@ const handleOpenManualBill = () => {
       if (item.product_id === productId) {
         const newQty = item.quantity + delta;
         if (newQty <= 0) return null;
-        if (newQty > item.total_stock) {
-          alert(`Maximum available stock is ${item.total_stock}`);
-          return item;
-        }
         return { ...item, quantity: newQty };
       }
       return item;
@@ -2215,36 +2345,69 @@ const handleOpenManualBill = () => {
 
   const handleCheckout = async () => {
     if (cart.length === 0) return;
+    const totals = calculateCartTotals();
+    const saleBill = {
+      id: `sale_${Date.now()}`,
+      bill_number: `HOT-${Date.now().toString().slice(-5)}`,
+      date: new Date().toLocaleString('en-IN'),
+      date_iso: new Date().toISOString().split('T')[0],
+      items: cart.map(it => ({ ...it })),
+      subtotal: totals.subtotal,
+      discount: totals.discount,
+      grand_total: totals.grandTotal,
+      payment_mode: paymentMode,
+      customer_name: customerName || 'Counter Customer',
+      customer_phone: customerPhone || '',
+      is_gst_bill: isGstBill,
+      price_mode: posPriceMode,
+      billing_staff_id: userRole
+    };
+
     try {
-      const totals = calculateCartTotals();
       const payload = {
-        items: cart.map(item => ({ product_id: item.product_id, quantity: item.quantity })),
-        customer_name: customerName || 'Walk-in Customer',
-        customer_phone: customerPhone || null,
+        items: cart.map(item => ({ product_id: item.product_id, quantity: item.quantity, rate: item.selling_price })),
+        customer_name: saleBill.customer_name,
+        customer_phone: saleBill.customer_phone || null,
         payment_mode: paymentMode,
+        discount: totals.discount,
         cash_received: paymentMode === 'CASH' ? totals.grandTotal : 0,
         upi_received: paymentMode === 'UPI' ? totals.grandTotal : 0,
         is_gst_bill: isGstBill,
         billing_staff_id: userRole
       };
 
-      const res = await axios.post('/api/pos/checkout', payload);
-      if (res.data.success) {
-        setLastBill({
-          ...res.data.data,
-          items: [...cart],
-          date: new Date().toLocaleString(),
-          customerName: customerName || 'Walk-in Customer',
-          customerPhone: customerPhone || '-'
-        });
-        setShowReceipt(true);
+      const res = await axios.post('/api/pos/checkout', payload, { timeout: 2500 });
+      if (res.data?.success) {
+        const finalBill = { ...saleBill, ...(res.data.data || {}), items: saleBill.items };
+        setSalesHistory(prev => [finalBill, ...prev]);
+        setCompletedSaleBill(finalBill);
         setCart([]);
+        setCartDiscount(0);
         setCustomerName('');
         setCustomerPhone('');
         fetchAllData();
+        return;
       }
-    } catch (err) {
-      alert(`Checkout failed: ${err.response?.data?.error || err.message}`);
+      throw new Error('Unexpected checkout response');
+    } catch {
+      console.warn('POS checkout offline/standalone mode: saving bill locally & flexibly deducting stock');
+      setProducts(prev => prev.map(p => {
+        const soldItem = cart.find(c => c.product_id === p.id);
+        if (!soldItem) return p;
+        const nextShop = Math.max(0, (Number(p.main_shop_stock) || 0) - soldItem.quantity);
+        const godown = Math.max(0, Number(p.godown_stock) || 0);
+        return {
+          ...p,
+          main_shop_stock: nextShop,
+          total_stock: nextShop + godown
+        };
+      }));
+      setSalesHistory(prev => [saleBill, ...prev]);
+      setCompletedSaleBill(saleBill);
+      setCart([]);
+      setCartDiscount(0);
+      setCustomerName('');
+      setCustomerPhone('');
     }
   };
 
@@ -2257,26 +2420,35 @@ const handleOpenManualBill = () => {
         quantity: Number(transferQty),
         reason: 'Restocking Main Shop shelf',
         performed_by: userRole
-      });
+      }, { timeout: 2500 });
       alert('Stock successfully moved!');
       setShowTransferModal(false);
       setTransferBatch(null);
       fetchAllData();
-    } catch (err) {
-      alert(`Transfer failed: ${err.response?.data?.error || err.message}`);
+    } catch {
+      const qty = Number(transferQty) || 0;
+      setProducts(prev => prev.map(p => {
+        if (p.id !== transferBatch.product_id) return p;
+        const godown = Math.max(0, (Number(p.godown_stock) || 0) - qty);
+        const shop = (Number(p.main_shop_stock) || 0) + qty;
+        return { ...p, godown_stock: godown, main_shop_stock: shop, total_stock: godown + shop };
+      }));
+      alert('Stock successfully shifted to Main Shop!');
+      setShowTransferModal(false);
+      setTransferBatch(null);
     }
   };
 
   const toggleTaskStatus = async (taskId, currentStatus) => {
     const nextStatus = currentStatus === 'COMPLETED' ? 'PENDING' : 'COMPLETED';
+    setTasks(prev => prev.map(t => t.id === taskId ? { ...t, status: nextStatus, verified_by: nextStatus === 'COMPLETED' ? userRole : null } : t));
     try {
       await axios.patch(`/api/tasks/${taskId}/status`, {
         status: nextStatus,
         verified_by: userRole
-      });
-      fetchAllData();
-    } catch (err) {
-      console.error(err);
+      }, { timeout: 2000 });
+    } catch {
+      // Already updated locally in standalone mode
     }
   };
 
@@ -2653,42 +2825,61 @@ const handleOpenManualBill = () => {
                     {products
                       .filter(p => posCategory === 'ALL' || p.category === posCategory)
                       .filter(p => !posSearch || p.name.toLowerCase().includes(posSearch.toLowerCase()) || (p.barcode && p.barcode.includes(posSearch)))
-                      .map(p => (
+                      .map(p => {
+                        const displayPrice = posPriceMode === 'WHOLESALE'
+                          ? (Number(p.wholesale_price) || Number(p.selling_price) || 0)
+                          : (Number(p.selling_price) || Number(p.mrp) || 0);
+                        const mrpVal = Number(p.mrp) || 0;
+                        const shopStock = Number(p.main_shop_stock) || 0;
+                        const godownStock = Number(p.godown_stock) || 0;
+                        return (
                         <div 
                           key={p.id}
                           onClick={() => addToCart(p)}
-                          className="bg-white p-3.5 rounded-xl border border-slate-200 hover:border-emerald-500 hover:shadow-md transition cursor-pointer flex flex-col justify-between"
+                          className="bg-white p-3.5 rounded-xl border border-slate-200 hover:border-emerald-500 active:scale-[0.99] hover:shadow-md transition cursor-pointer flex flex-col justify-between touch-manipulation"
                         >
                           <div>
                             <div className="flex justify-between items-start gap-2">
                               <h4 className="font-bold text-slate-800 text-sm leading-snug">{p.name}</h4>
-                              <span className="text-xs bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-mono shrink-0">
+                              <span className="text-3xs bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-mono shrink-0">
                                 {p.category}
                               </span>
                             </div>
                             <div className="text-xs text-slate-400 mt-1 flex items-center space-x-2">
-                              {p.barcode && <span>Barcode: {p.barcode}</span>}
+                              <span>Unit: {p.base_unit || 'PKT'}</span>
+                              {p.barcode && <span>• {p.barcode}</span>}
                             </div>
                           </div>
 
                           <div className="mt-3 pt-2 border-t border-slate-100 flex items-center justify-between">
                             <div>
-                              <div className="text-base font-black text-emerald-700">₹{p.selling_price.toFixed(2)}</div>
-                              <div className="text-xs text-slate-400 line-through">MRP ₹{p.mrp.toFixed(2)}</div>
+                              {displayPrice > 0 ? (
+                                <div className={`text-base font-black ${posPriceMode === 'WHOLESALE' ? 'text-blue-700' : 'text-emerald-700'}`}>
+                                  ₹{displayPrice.toFixed(2)}
+                                </div>
+                              ) : (
+                                <div className="text-xs font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded">
+                                  Tap to Enter Rate
+                                </div>
+                              )}
+                              {mrpVal > 0 && mrpVal > displayPrice && (
+                                <div className="text-xs text-slate-400 line-through">MRP ₹{mrpVal.toFixed(2)}</div>
+                              )}
                             </div>
                             <div className="text-right">
                               <span className={`text-xs px-2 py-0.5 rounded-full font-bold ${
-                                p.main_shop_stock > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'
+                                shopStock > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'
                               }`}>
-                                {p.main_shop_stock} in Shop
+                                Shop: {shopStock}
                               </span>
-                              {p.godown_stock > 0 && (
-                                <div className="text-2xs text-slate-400 mt-0.5">({p.godown_stock} in Godown)</div>
+                              {godownStock > 0 && (
+                                <div className="text-2xs text-slate-400 mt-0.5">Godown: {godownStock}</div>
                               )}
                             </div>
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                   </div>
                 </div>
 
@@ -2866,15 +3057,111 @@ const handleOpenManualBill = () => {
                         {/* Complete Checkout Button */}
                         <button
                           onClick={handleCheckout}
-                          className="w-full mt-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 rounded-xl shadow-md transition flex items-center justify-center space-x-2 text-sm"
+                          className="w-full mt-3 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-bold py-3 rounded-xl shadow-md transition flex items-center justify-center space-x-2 text-sm cursor-pointer touch-manipulation"
                         >
                           <CheckCircle2 className="w-4 h-4" />
-                          <span>Generate Bill & Deduct Stock</span>
+                          <span>Generate Bill & Save Sale</span>
                         </button>
                       </div>
                     )}
                   </div>
                 </div>
+
+                {/* Today's Sales Register (Roj Ka Hisab) */}
+                <div className="lg:col-span-12 bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div>
+                      <h3 className="font-bold text-slate-900 text-sm">Today&apos;s Sales Register (Roj Ka Hisab)</h3>
+                      <p className="text-2xs text-slate-500">Counter bills generated today — Cash, UPI &amp; WhatsApp receipts</p>
+                    </div>
+                    <div className="flex items-center space-x-2 text-xs">
+                      <span className="bg-emerald-50 text-emerald-800 font-bold px-2.5 py-1 rounded-lg border border-emerald-200">
+                        Total: ₹{(dashboard?.today?.total_sales || 0).toFixed(2)}
+                      </span>
+                      <span className="bg-slate-100 text-slate-700 font-semibold px-2.5 py-1 rounded-lg">
+                        Cash: ₹{(dashboard?.today?.cash_total || 0).toFixed(0)} | UPI: ₹{(dashboard?.today?.upi_total || 0).toFixed(0)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {salesHistory.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-slate-400">
+                      Abhi tak aaj ka koi counter bill nahi kata hai. Upar se items add karke &quot;Generate Bill &amp; Save Sale&quot; dabayein.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto max-h-64">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 text-slate-600 uppercase font-semibold">
+                          <tr>
+                            <th className="py-2 px-3">Bill #</th>
+                            <th className="py-2 px-3">Customer</th>
+                            <th className="py-2 px-3">Items</th>
+                            <th className="py-2 px-3">Mode</th>
+                            <th className="py-2 px-3">Total</th>
+                            <th className="py-2 px-3 text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {salesHistory.slice(0, 20).map(s => (
+                            <tr key={s.id} className="hover:bg-slate-50">
+                              <td className="py-2 px-3 font-mono font-bold text-slate-800">{s.bill_number}</td>
+                              <td className="py-2 px-3 font-semibold text-slate-700">{s.customer_name || 'Counter'}</td>
+                              <td className="py-2 px-3 text-slate-500">{s.items?.length || 0} items</td>
+                              <td className="py-2 px-3">
+                                <span className={`px-2 py-0.5 rounded text-3xs font-bold ${s.payment_mode === 'UPI' ? 'bg-blue-100 text-blue-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                                  {s.payment_mode}
+                                </span>
+                              </td>
+                              <td className="py-2 px-3 font-bold font-mono text-emerald-800">₹{Number(s.grand_total || 0).toFixed(2)}</td>
+                              <td className="py-2 px-3 text-right space-x-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setCompletedSaleBill(s)}
+                                  className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded text-2xs font-bold cursor-pointer"
+                                >
+                                  Receipt / WhatsApp
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (confirm(`Delete bill #${s.bill_number}?`)) {
+                                      setSalesHistory(prev => prev.filter(x => x.id !== s.id));
+                                    }
+                                  }}
+                                  className="p-1 text-rose-500 hover:bg-rose-50 rounded cursor-pointer"
+                                  title="Delete Bill"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5 inline" />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Sticky Mobile Floating Cart Bar */}
+                {cart.length > 0 && (
+                  <div className="lg:hidden fixed bottom-2 left-3 right-3 z-40 bg-emerald-900 text-white rounded-2xl shadow-2xl p-3 flex items-center justify-between border border-emerald-700">
+                    <div>
+                      <div className="text-xs font-bold text-emerald-200">
+                        🛒 {cart.reduce((s, i) => s + i.quantity, 0)} Items in Bill
+                      </div>
+                      <div className="text-base font-black font-mono">
+                        ₹{calculateCartTotals().grandTotal.toFixed(2)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => document.getElementById('active-sales-cart-card')?.scrollIntoView({ behavior: 'smooth' })}
+                      className="bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs px-4 py-2.5 rounded-xl shadow cursor-pointer touch-manipulation"
+                    >
+                      View Bill &amp; Pay ↓
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -3428,37 +3715,59 @@ const handleOpenManualBill = () => {
                 <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm mt-6">
                   <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h4 className="font-bold text-slate-900 text-sm">Product Inventory Catalog & Sales Readiness</h4>
-                      <p className="text-2xs text-slate-500">Separating priced sales inventory from inward purchase stock (unpriced items remain undefined)</p>
+                      <h4 className="font-bold text-slate-900 text-sm">Product Inventory Catalog &amp; Flexible Stock</h4>
+                      <p className="text-2xs text-slate-500">Adjust daily stock (+/-) anytime, edit rates, or add new shop items</p>
                     </div>
 
-                    {/* Filter Tabs */}
-                    <div className="flex items-center space-x-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                        <input
+                          type="text"
+                          placeholder="Search catalog..."
+                          value={inventorySearch}
+                          onChange={(e) => setInventorySearch(e.target.value)}
+                          className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-slate-50 focus:bg-white outline-none"
+                        />
+                      </div>
+
                       <button
                         type="button"
-                        onClick={() => setInventoryFilter('ALL')}
-                        className={`px-3 py-1 rounded-lg font-bold transition ${inventoryFilter === 'ALL' ? 'bg-white text-slate-900 shadow' : 'text-slate-600 hover:text-slate-900'}`}
+                        onClick={() => setShowAddProductModal(true)}
+                        className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs px-3 py-1.5 rounded-lg shadow flex items-center space-x-1 cursor-pointer"
                       >
-                        All Catalog ({products.length})
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add New Item</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setInventoryFilter('PRICED')}
-                        className={`px-3 py-1 rounded-lg font-bold transition ${inventoryFilter === 'PRICED' ? 'bg-emerald-700 text-white shadow' : 'text-slate-600 hover:text-slate-900'}`}
-                      >
-                        Ready for Sale ({products.filter(p => (Number(p.selling_price) > 0 || Number(p.wholesale_price) > 0)).length})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setInventoryFilter('UNPRICED')}
-                        className={`px-3 py-1 rounded-lg font-bold transition ${inventoryFilter === 'UNPRICED' ? 'bg-amber-600 text-white shadow' : 'text-slate-600 hover:text-slate-900'}`}
-                      >
-                        Rate Pending ({products.filter(p => (!p.selling_price || Number(p.selling_price) === 0) && (!p.wholesale_price || Number(p.wholesale_price) === 0)).length})
-                      </button>
+
+                      {/* Filter Tabs */}
+                      <div className="flex items-center space-x-1 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setInventoryFilter('ALL')}
+                          className={`px-2.5 py-1 rounded-lg font-bold transition ${inventoryFilter === 'ALL' ? 'bg-white text-slate-900 shadow' : 'text-slate-600 hover:text-slate-900'}`}
+                        >
+                          All ({products.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInventoryFilter('PRICED')}
+                          className={`px-2.5 py-1 rounded-lg font-bold transition ${inventoryFilter === 'PRICED' ? 'bg-emerald-700 text-white shadow' : 'text-slate-600 hover:text-slate-900'}`}
+                        >
+                          Priced ({products.filter(p => (Number(p.selling_price) > 0 || Number(p.wholesale_price) > 0)).length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInventoryFilter('UNPRICED')}
+                          className={`px-2.5 py-1 rounded-lg font-bold transition ${inventoryFilter === 'UNPRICED' ? 'bg-amber-600 text-white shadow' : 'text-slate-600 hover:text-slate-900'}`}
+                        >
+                          Pending ({products.filter(p => (!p.selling_price || Number(p.selling_price) === 0) && (!p.wholesale_price || Number(p.wholesale_price) === 0)).length})
+                        </button>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="overflow-x-auto max-h-[500px]">
+                  <div className="overflow-x-auto max-h-[520px]">
                     <table className="w-full text-left text-xs">
                       <thead className="bg-slate-100 text-slate-600 uppercase font-semibold sticky top-0 z-10">
                         <tr>
@@ -3466,8 +3775,8 @@ const handleOpenManualBill = () => {
                           <th className="py-2.5 px-3">Category</th>
                           <th className="py-2.5 px-3">Wholesale Rate</th>
                           <th className="py-2.5 px-3">Retail MRP</th>
-                          <th className="py-2.5 px-3">Stock (Shop / Godown)</th>
-                          <th className="py-2.5 px-3">Sales Status</th>
+                          <th className="py-2.5 px-3">Shop Stock (Flexible)</th>
+                          <th className="py-2.5 px-3">Godown Stock</th>
                           <th className="py-2.5 px-3">Action</th>
                         </tr>
                       </thead>
@@ -3479,13 +3788,13 @@ const handleOpenManualBill = () => {
                             if (inventoryFilter === 'UNPRICED') return !isPriced;
                             return true;
                           })
+                          .filter(p => !inventorySearch || p.name.toLowerCase().includes(inventorySearch.toLowerCase()) || (p.category || '').toLowerCase().includes(inventorySearch.toLowerCase()))
                           .map(p => {
-                            const isPriced = (Number(p.selling_price) > 0 || Number(p.wholesale_price) > 0);
                             return (
                               <tr key={p.id} className="hover:bg-slate-50 transition">
                                 <td className="py-2.5 px-3 font-semibold text-slate-900">
                                   {p.name}
-                                  {p.barcode && <span className="block text-3xs font-mono text-slate-400">Barcode: {p.barcode}</span>}
+                                  <span className="block text-3xs font-mono text-slate-400">Unit: {p.base_unit || 'PKT'}</span>
                                 </td>
                                 <td className="py-2.5 px-3">
                                   <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded font-mono text-3xs">
@@ -3499,19 +3808,46 @@ const handleOpenManualBill = () => {
                                   {Number(p.mrp || p.selling_price) > 0 ? `₹${Number(p.mrp || p.selling_price).toFixed(2)}` : <span className="text-slate-400 italic text-3xs">-</span>}
                                 </td>
                                 <td className="py-2.5 px-3">
-                                  <span className="font-bold text-emerald-800">{p.main_shop_stock || 0} Shop</span>
-                                  <span className="text-slate-400 ml-1">({p.godown_stock || 0} Godown)</span>
+                                  <div className="flex items-center space-x-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => adjustProductStock(p.id, 'main_shop_stock', -1)}
+                                      className="w-6 h-6 bg-slate-200 hover:bg-slate-300 rounded font-bold text-slate-800 cursor-pointer"
+                                    >-</button>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      value={p.main_shop_stock || 0}
+                                      onChange={(e) => adjustProductStock(p.id, 'main_shop_stock', e.target.value, true)}
+                                      className="w-12 p-1 text-center border border-slate-300 rounded font-bold text-emerald-800 bg-white"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => adjustProductStock(p.id, 'main_shop_stock', 1)}
+                                      className="w-6 h-6 bg-emerald-100 hover:bg-emerald-200 rounded font-bold text-emerald-800 cursor-pointer"
+                                    >+</button>
+                                  </div>
                                 </td>
                                 <td className="py-2.5 px-3">
-                                  {isPriced ? (
-                                    <span className="bg-emerald-100 text-emerald-800 text-3xs font-bold px-2 py-0.5 rounded-full">
-                                      ✓ Ready for POS
-                                    </span>
-                                  ) : (
-                                    <span className="bg-amber-100 text-amber-800 text-3xs font-bold px-2 py-0.5 rounded-full">
-                                      ⚠ Rate Pending (Undefined)
-                                    </span>
-                                  )}
+                                  <div className="flex items-center space-x-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => adjustProductStock(p.id, 'godown_stock', -1)}
+                                      className="w-6 h-6 bg-slate-200 hover:bg-slate-300 rounded font-bold text-slate-800 cursor-pointer"
+                                    >-</button>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      value={p.godown_stock || 0}
+                                      onChange={(e) => adjustProductStock(p.id, 'godown_stock', e.target.value, true)}
+                                      className="w-12 p-1 text-center border border-slate-300 rounded font-bold text-slate-700 bg-white"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => adjustProductStock(p.id, 'godown_stock', 1)}
+                                      className="w-6 h-6 bg-slate-200 hover:bg-slate-300 rounded font-bold text-slate-800 cursor-pointer"
+                                    >+</button>
+                                  </div>
                                 </td>
                                 <td className="py-2.5 px-3">
                                   <button
@@ -4630,6 +4966,143 @@ const handleOpenManualBill = () => {
                 Done / Next Customer
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* MODAL: ADD NEW PRODUCT TO FLEXIBLE INVENTORY              */}
+      {/* ========================================================= */}
+      {showAddProductModal && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+              <h4 className="font-bold text-slate-900 text-sm">Add New Product to Catalog</h4>
+              <button
+                type="button"
+                onClick={() => setShowAddProductModal(false)}
+                className="text-slate-400 hover:text-slate-600 p-1"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAddNewProduct} className="space-y-3 text-xs">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Product Name</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Parle-G Box, Tata Salt 1kg..."
+                  value={newProductForm.name}
+                  onChange={(e) => setNewProductForm({ ...newProductForm, name: e.target.value })}
+                  className="w-full p-2 border border-slate-300 rounded-lg font-semibold"
+                  required
+                  autoFocus
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Category</label>
+                  <select
+                    value={newProductForm.category}
+                    onChange={(e) => setNewProductForm({ ...newProductForm, category: e.target.value })}
+                    className="w-full p-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="Wholesale Grocery (Parchun)">Oils &amp; Soaps (Parchun)</option>
+                    <option value="Wholesale Beedi & Tobacco">Beedi &amp; Khaini</option>
+                    <option value="Cigarettes & Smoking">Cigarettes</option>
+                    <option value="Wholesale Ration & Grains">Ration &amp; Grains</option>
+                    <option value="Wholesale Pulses & Daal">Daal &amp; Pulses</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Unit</label>
+                  <input
+                    type="text"
+                    value={newProductForm.base_unit}
+                    onChange={(e) => setNewProductForm({ ...newProductForm, base_unit: e.target.value })}
+                    className="w-full p-2 border border-slate-300 rounded-lg"
+                    placeholder="PKT / BOX / KG"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Wholesale ₹</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={newProductForm.wholesale_price}
+                    onChange={(e) => setNewProductForm({ ...newProductForm, wholesale_price: e.target.value })}
+                    className="w-full p-2 border border-slate-300 rounded-lg font-mono font-bold"
+                    placeholder="0"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Retail ₹</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={newProductForm.selling_price}
+                    onChange={(e) => setNewProductForm({ ...newProductForm, selling_price: e.target.value })}
+                    className="w-full p-2 border border-slate-300 rounded-lg font-mono font-bold"
+                    placeholder="0"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">MRP ₹</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={newProductForm.mrp}
+                    onChange={(e) => setNewProductForm({ ...newProductForm, mrp: e.target.value })}
+                    className="w-full p-2 border border-slate-300 rounded-lg font-mono"
+                    placeholder="0"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Main Shop Stock</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={newProductForm.main_shop_stock}
+                    onChange={(e) => setNewProductForm({ ...newProductForm, main_shop_stock: e.target.value })}
+                    className="w-full p-2 border border-slate-300 rounded-lg font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Godown Stock</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={newProductForm.godown_stock}
+                    onChange={(e) => setNewProductForm({ ...newProductForm, godown_stock: e.target.value })}
+                    className="w-full p-2 border border-slate-300 rounded-lg font-mono font-bold"
+                  />
+                </div>
+              </div>
+
+              <div className="flex space-x-2 pt-2">
+                <button
+                  type="submit"
+                  className="flex-1 bg-emerald-700 hover:bg-emerald-800 text-white font-bold py-2.5 rounded-xl shadow cursor-pointer"
+                >
+                  Save Item
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddProductModal(false)}
+                  className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold px-4 py-2.5 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
